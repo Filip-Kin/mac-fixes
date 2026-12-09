@@ -28,7 +28,23 @@ sed -i '' -E "s|(<key>CFBundleShortVersionString</key>[^<]*<string>)[^<]*(</stri
 echo "Building..."
 ./build.sh
 
-echo "Zipping app bundle..."
+# Notarise: needs a Developer ID build and a notarytool profile stored once with
+#   xcrun notarytool store-credentials macfixes-notary \
+#     --key AuthKey_<KEYID>.p8 --key-id <KEYID> --issuer <ISSUER-UUID>
+NOTARY_PROFILE="${NOTARY_PROFILE:-macfixes-notary}"
+if ! codesign -dvv "$BUILD/$APP" 2>&1 | grep -q "^Authority=Developer ID Application"; then
+    echo "Build is not signed with a Developer ID Application certificate; refusing to release." >&2
+    exit 1
+fi
+
+echo "Notarising..."
+rm -f "$ZIP"
+ditto -c -k --sequesterRsrc --keepParent "$BUILD/$APP" "$ZIP"
+xcrun notarytool submit "$ZIP" --keychain-profile "$NOTARY_PROFILE" --wait
+xcrun stapler staple "$BUILD/$APP"
+spctl --assess --type execute --verbose=2 "$BUILD/$APP"
+
+echo "Zipping stapled app bundle..."
 rm -f "$ZIP"
 ditto -c -k --sequesterRsrc --keepParent "$BUILD/$APP" "$ZIP"
 
@@ -43,16 +59,12 @@ trap 'rm -f "$NOTES_FILE"' EXIT
 cat > "$NOTES_FILE" <<MD
 Prebuilt app so you do not have to compile from source.
 
-**Requirements:** Apple Silicon Mac. The app is self-signed, not notarised by Apple, so macOS Gatekeeper will block it until you clear the download quarantine (step 2 below).
+**Requirements:** Apple Silicon Mac. Signed with Developer ID and notarised by Apple.
 
 ### Install
 1. Download the zip below, unzip it, and move \`$APP\` to \`/Applications\`.
-2. Clear the quarantine flag so it will open:
-   \`\`\`
-   xattr -dr com.apple.quarantine "/Applications/$APP"
-   \`\`\`
-3. Open it. It runs in the menu bar (no Dock icon).
-4. Grant Accessibility and Screen Recording when prompted (System Settings > Privacy & Security).
+2. Open it. It runs in the menu bar (no Dock icon).
+3. Grant Accessibility and Screen Recording when prompted (System Settings > Privacy & Security).
 MD
 
 gh release create "$TAG" "$ZIP#$(basename "$ZIP")" \

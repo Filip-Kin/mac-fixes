@@ -71,17 +71,27 @@ cat > "$BUILD/$APP/Contents/Info.plist" <<PLIST
 </plist>
 PLIST
 
-# Sign with a stable self-signed identity if it exists (run ./setup-signing.sh
-# once to create it), so macOS keeps Accessibility / Screen Recording grants
-# across rebuilds. Otherwise fall back to ad-hoc, which re-prompts each rebuild.
+# Signing, best first:
+# 1. Developer ID Application (Apple Developer Program): hardened runtime +
+#    timestamp, so release.sh can notarise the build and Gatekeeper opens it.
+# 2. "MacFixes Self-Signed" (./setup-signing.sh): stable identity for source
+#    builds, so macOS keeps Accessibility / Screen Recording grants on rebuild.
+# 3. Ad-hoc: grants reset on every rebuild.
+DEV_ID="$(security find-identity -v -p codesigning | sed -nE 's/.*"(Developer ID Application: [^"]+)".*/\1/p' | head -n1)"
 CERT_NAME="MacFixes Self-Signed"
-if security find-identity -v -p codesigning | grep -qF "$CERT_NAME"; then
+if [ -n "$DEV_ID" ]; then
+    echo "Signing with $DEV_ID (hardened runtime)..."
+    codesign --force --options runtime --timestamp \
+        --entitlements MacFixes.entitlements \
+        --identifier "$BUNDLE_ID" --sign "$DEV_ID" "$BUILD/$APP"
+elif security find-identity -v -p codesigning | grep -qF "$CERT_NAME"; then
     echo "Signing with $CERT_NAME..."
     codesign --force --deep --sign "$CERT_NAME" --identifier "$BUNDLE_ID" "$BUILD/$APP"
 else
     echo "Ad-hoc signing (run ./setup-signing.sh once so permissions persist across rebuilds)."
     codesign --force --deep --sign - --identifier "$BUNDLE_ID" "$BUILD/$APP"
 fi
+codesign --verify --strict --verbose=2 "$BUILD/$APP"
 
 echo "Installing to /Applications..."
 rm -rf "/Applications/$APP"

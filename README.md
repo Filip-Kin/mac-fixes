@@ -174,7 +174,10 @@ plugin, so `build.sh` uses Xcode's toolchain when it is installed.
 open "/Applications/Filip's Mac Fixes.app"
 ```
 
-`setup-signing.sh` is optional but recommended. Without it the app is ad-hoc
+`build.sh` signs with a Developer ID Application certificate when the keychain
+has one, with hardened runtime and `MacFixes.entitlements`; `release.sh` then
+notarises and staples the app before publishing. Without Developer ID,
+`setup-signing.sh` is optional but recommended. Without either the app is ad-hoc
 signed, and macOS forgets the Accessibility / Screen Recording grants every time
 you rebuild, re-prompting you. The one-time setup asks for your login password
 to trust the certificate.
