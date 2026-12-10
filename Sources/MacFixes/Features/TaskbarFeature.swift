@@ -623,7 +623,12 @@ final class TaskbarModel: ObservableObject, @unchecked Sendable {
     @MainActor
     func focus(_ item: TaskbarApp) {
         setPeek(nil)
-        if item.bundleID == "com.apple.finder" { openFinderWindow(); return }
+        // Finder is always running: with no window there is nothing to bring
+        // forward, so open one. With a window it behaves like any other app.
+        if item.bundleID == "com.apple.finder",
+           item.pids.allSatisfy({ AXWindow.windowList(pid: $0, timeout: 0.3).isEmpty }) {
+            openFinderWindow(); return
+        }
         // Our own icon (shown while Settings is open). Asking macOS to activate
         // ourselves from our own non-activating panel is ignored, so raise the
         // window directly.
@@ -709,10 +714,8 @@ final class TaskbarModel: ObservableObject, @unchecked Sendable {
 
     /// If clicking an app that has only minimized windows, restore one.
     private func unminimizeIfAllHidden(pid: pid_t) {
-        let appEl = AXUIElementCreateApplication(pid)
-        var winsRef: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(appEl, kAXWindowsAttribute as CFString, &winsRef) == .success,
-              let arr = winsRef as? [AXUIElement], !arr.isEmpty else {
+        let arr = AXWindow.windowList(pid: pid).map(\.element)
+        guard !arr.isEmpty else {
             reopen(pid: pid)
             return
         }

@@ -95,6 +95,10 @@ enum AXWindow {
               let arr = winsRef as? [AXUIElement] else { return [] }
         var out: [(AXUIElement, String)] = []
         for w in arr {
+            // Finder lists its desktop here too: a scroll area, with no subrole.
+            var roleRef: CFTypeRef?
+            AXUIElementCopyAttributeValue(w, kAXRoleAttribute as CFString, &roleRef)
+            if let role = roleRef as? String, role != (kAXWindowRole as String) { continue }
             var subroleRef: CFTypeRef?
             AXUIElementCopyAttributeValue(w, kAXSubroleAttribute as CFString, &subroleRef)
             if let sub = subroleRef as? String, sub != (kAXStandardWindowSubrole as String) { continue }
@@ -370,13 +374,35 @@ enum AXWindow {
         for child in children {
             var titleRef: CFTypeRef?
             AXUIElementCopyAttributeValue(child, kAXTitleAttribute as CFString, &titleRef)
-            if let title = titleRef as? String, titles.contains(title),
-               AXUIElementPerformAction(child, kAXPressAction as CFString) == .success {
-                return true
+            if let title = titleRef as? String, titles.contains(title) {
+                // An item that opens a submenu (Terminal's "New Window" lists
+                // profiles) is not the action itself: pressing it only opens
+                // the menu. Press the submenu's first enabled item instead.
+                let target = submenuItems(of: child).map { items in items.first(where: isEnabled) } ?? child
+                if let target, AXUIElementPerformAction(target, kAXPressAction as CFString) == .success {
+                    return true
+                }
+                continue
             }
             if pressInMenu(child, titles: titles, depth: depth + 1) { return true }
         }
         return false
+    }
+
+    /// The items of a menu item's submenu, or nil if it has none.
+    private static func submenuItems(of item: AXUIElement) -> [AXUIElement]? {
+        var menusRef: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(item, kAXChildrenAttribute as CFString, &menusRef) == .success,
+              let menu = (menusRef as? [AXUIElement])?.first else { return nil }
+        var itemsRef: CFTypeRef?
+        AXUIElementCopyAttributeValue(menu, kAXChildrenAttribute as CFString, &itemsRef)
+        return (itemsRef as? [AXUIElement]) ?? []
+    }
+
+    private static func isEnabled(_ element: AXUIElement) -> Bool {
+        var ref: CFTypeRef?
+        AXUIElementCopyAttributeValue(element, kAXEnabledAttribute as CFString, &ref)
+        return (ref as? Bool) == true
     }
 
     /// Bring one specific window to the front (and its app with it).
