@@ -203,6 +203,14 @@ final class KeyboardFeature: Feature, @unchecked Sendable {
         let cmd = flags.contains(.maskCommand)
         let base: CGEventFlags = flags.contains(.maskShift) ? .maskShift : []
 
+        // Terminals: ⌘←/⌘→ switch windows there, and the shell ignores them.
+        // ⌃A / ⌃E are the shell's own line start / line end.
+        if homeEnd, !cmd, code == kVK_Home || code == kVK_End,
+           let bundle = NSWorkspace.shared.frontmostApplication?.bundleIdentifier,
+           KeyboardFeature.terminalApps.contains(bundle) {
+            return .rewrite(code: code == kVK_Home ? kVK_ANSI_A : kVK_ANSI_E, flags: .maskControl)
+        }
+
         switch code {
         case kVK_Home where homeEnd:
             // Ctrl+Home -> document top. Plain Home -> line start in a text field,
@@ -228,6 +236,11 @@ final class KeyboardFeature: Feature, @unchecked Sendable {
             return .pass
         }
     }
+
+    private static let terminalApps: Set<String> = [
+        "com.apple.Terminal", "com.googlecode.iterm2", "com.mitchellh.ghostty",
+        "dev.warp.Warp-Stable", "net.kovidgoyal.kitty", "org.alacritty", "com.github.wez.wezterm",
+    ]
 
     // MARK: Windows shortcuts (task manager)
 
