@@ -230,15 +230,7 @@ final class SoftwareVolumeFeature: Feature, @unchecked Sendable {
             let g = self.muted ? 0 : self.gain
             let ins = UnsafeMutableAudioBufferListPointer(UnsafeMutablePointer(mutating: inInput))
             let outs = UnsafeMutableAudioBufferListPointer(outOutput)
-            var heard = false
-            for i in 0..<min(ins.count, outs.count) {
-                let ib = ins[i], ob = outs[i]
-                guard let ip = ib.mData?.assumingMemoryBound(to: Float.self),
-                      let op = ob.mData?.assumingMemoryBound(to: Float.self) else { continue }
-                let n = Int(min(ib.mDataByteSize, ob.mDataByteSize)) / MemoryLayout<Float>.size
-                for s in 0..<n { op[s] = ip[s] * g; if ip[s] != 0 { heard = true } }
-            }
-            if heard { self.lastSignalHostTime = mach_absolute_time() }
+            if Self.render(ins, to: outs, gain: g) { self.lastSignalHostTime = mach_absolute_time() }
         }
         guard ps == noErr, let proc else {
             trace("SoftwareVolume", "create IOProc failed: \(ps)")
@@ -255,6 +247,57 @@ final class SoftwareVolumeFeature: Feature, @unchecked Sendable {
         lastSignalHostTime = 0
         trace("SoftwareVolume", "tap running on \(outUID)")
         return true
+    }
+
+    /// Copy the tapped audio to the output device with gain, frame by frame and
+    /// channel by channel. The tap is always stereo; the device is whatever it
+    /// is (a Bluetooth headset is mono while its microphone is in use), so the
+    /// two cannot be copied sample for sample: stereo samples written into a
+    /// mono buffer play at half speed. A mono device gets the average of the
+    /// tapped channels, a mono tap feeds every device channel, and otherwise
+    /// channels pair up by position and extra device channels stay silent.
+    /// Returns whether the tap carried any signal. Runs on the audio thread.
+    fileprivate static func render(_ ins: UnsafeMutableAudioBufferListPointer,
+                                   to outs: UnsafeMutableAudioBufferListPointer,
+                                   gain g: Float) -> Bool {
+        let sampleSize = MemoryLayout<Float>.size
+        var inCh = 0, outCh = 0, frames = Int.max
+        for b in ins where b.mData != nil && b.mNumberChannels > 0 {
+            inCh += Int(b.mNumberChannels)
+            frames = min(frames, Int(b.mDataByteSize) / sampleSize / Int(b.mNumberChannels))
+        }
+        for b in outs {
+            guard let d = b.mData else { continue }
+            memset(d, 0, Int(b.mDataByteSize))
+            guard b.mNumberChannels > 0 else { continue }
+            outCh += Int(b.mNumberChannels)
+            frames = min(frames, Int(b.mDataByteSize) / sampleSize / Int(b.mNumberChannels))
+        }
+        guard inCh > 0, outCh > 0, frames > 0, frames != Int.max else { return false }
+
+        let scale = outCh == 1 ? g / Float(inCh) : g
+        var heard = false
+        var ic = 0   // input channel index across all input buffers
+        for ib in ins {
+            guard let ip = ib.mData?.assumingMemoryBound(to: Float.self), ib.mNumberChannels > 0 else { continue }
+            let inStride = Int(ib.mNumberChannels)
+            for c in 0..<inStride {
+                var oc = 0   // output channel index across all output buffers
+                for ob in outs {
+                    guard let op = ob.mData?.assumingMemoryBound(to: Float.self), ob.mNumberChannels > 0 else { continue }
+                    let outStride = Int(ob.mNumberChannels)
+                    for k in 0..<outStride {
+                        if outCh == 1 || inCh == 1 || oc == ic {
+                            for f in 0..<frames { op[f * outStride + k] += ip[f * inStride + c] * scale }
+                        }
+                        oc += 1
+                    }
+                }
+                for f in 0..<frames where ip[f * inStride + c] != 0 { heard = true; break }
+                ic += 1
+            }
+        }
+        return heard
     }
 
     /// Rebuild the tap if it has heard nothing for a few seconds while
