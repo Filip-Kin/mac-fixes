@@ -754,13 +754,13 @@ final class TaskbarModel: ObservableObject, @unchecked Sendable {
         if let pid = item.pid { NSRunningApplication(processIdentifier: pid)?.terminate() }
     }
 
-    /// New window: Cmd+N in the running app, or just launch it if it is closed.
+    /// New window of the app, or just launch it if it is closed.
     @MainActor
     func newWindow(_ item: TaskbarApp) {
         guard let pid = item.pid, NSRunningApplication(processIdentifier: pid) != nil else {
             focus(item); return
         }
-        AXWindow.openNewWindow(pid: pid)
+        AXWindow.openNewWindow(bundleID: item.bundleID, preferring: pid, keyFallback: true)
     }
 
     @MainActor

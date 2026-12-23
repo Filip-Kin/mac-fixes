@@ -520,10 +520,9 @@ final class StartMenuModel: ObservableObject, @unchecked Sendable {
             // just bringing its existing one forward.
             if url.pathExtension == "app", let id = Bundle(url: url)?.bundleIdentifier,
                let running = NSRunningApplication.runningApplications(withBundleIdentifier: id).first {
-                // Only via a real "New Window" menu item: Cmd+N would create a
-                // note, file or tab in apps that have no such item.
-                running.activate(options: [])
-                if AXWindow.pressMenuItem(pid: running.processIdentifier, titled: ["New Window", "New window"]) {
+                // No Cmd+N fallback: it would create a note, file or tab in
+                // apps that have no "New Window" item.
+                if AXWindow.openNewWindow(bundleID: id, preferring: running.processIdentifier, keyFallback: false) {
                     return true
                 }
             }

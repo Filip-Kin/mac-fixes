@@ -337,21 +337,59 @@ enum AXWindow {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { raise() }
     }
 
-    /// Brings the app forward and opens a new window: its real "New Window"
-    /// menu item, or Cmd+N when it has none (Cmd+N is "new file" in some apps,
-    /// so the menu item comes first).
+    /// Opens a new window of the app with this bundle ID, whatever its open
+    /// copies are doing. A copy started by a script (any command-line
+    /// arguments, such as a kiosk browser on its own profile) or one whose
+    /// "New Window" item is switched off cannot give the user their window,
+    /// so it is skipped; when no copy can, a fresh copy of the app is started.
+    /// A normally started copy with no "New Window" item gets Cmd+N when
+    /// `keyFallback` is set (Cmd+N is "new file" in some apps, so the menu
+    /// item comes first); otherwise this returns false and the caller decides.
     @MainActor
-    static func openNewWindow(pid: pid_t) {
-        guard let app = NSRunningApplication(processIdentifier: pid) else { return }
-        app.activate(options: [])
-        if pressMenuItem(pid: pid, titled: ["New Window", "New window"]) { return }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
-            let src = CGEventSource(stateID: .combinedSessionState)
-            let down = CGEvent(keyboardEventSource: src, virtualKey: 0x2D /* N */, keyDown: true)
-            let up = CGEvent(keyboardEventSource: src, virtualKey: 0x2D, keyDown: false)
-            down?.flags = .maskCommand; up?.flags = .maskCommand
-            down?.post(tap: .cghidEventTap); up?.post(tap: .cghidEventTap)
+    @discardableResult
+    static func openNewWindow(bundleID: String?, preferring pid: pid_t, keyFallback: Bool) -> Bool {
+        let titles: Set<String> = ["New Window", "New window"]
+        let copies = bundleID.map { NSRunningApplication.runningApplications(withBundleIdentifier: $0) }
+            ?? [NSRunningApplication(processIdentifier: pid)].compactMap { $0 }
+        let normal = copies.filter { startedNormally($0.processIdentifier) }
+            .sorted { $0.processIdentifier == pid && $1.processIdentifier != pid }
+        var sawItem = false
+        for app in normal {
+            guard let item = menuItem(pid: app.processIdentifier, titles: titles) else { continue }
+            sawItem = true
+            guard isEnabled(item) else { continue }
+            app.activate(options: [])
+            if AXUIElementPerformAction(item, kAXPressAction as CFString) == .success { return true }
         }
+        if let app = normal.first, !sawItem {
+            guard keyFallback else { return false }
+            app.activate(options: [])
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
+                let src = CGEventSource(stateID: .combinedSessionState)
+                let down = CGEvent(keyboardEventSource: src, virtualKey: 0x2D /* N */, keyDown: true)
+                let up = CGEvent(keyboardEventSource: src, virtualKey: 0x2D, keyDown: false)
+                down?.flags = .maskCommand; up?.flags = .maskCommand
+                down?.post(tap: .cghidEventTap); up?.post(tap: .cghidEventTap)
+            }
+            return true
+        }
+        guard let url = copies.first?.bundleURL
+                ?? bundleID.flatMap({ NSWorkspace.shared.urlForApplication(withBundleIdentifier: $0) }) else { return false }
+        let config = NSWorkspace.OpenConfiguration()
+        config.createsNewApplicationInstance = !copies.isEmpty
+        NSWorkspace.shared.openApplication(at: url, configuration: config)
+        return true
+    }
+
+    /// True if the process was started with no command-line arguments, the
+    /// way Finder, the Dock and `open` start apps. Unknown counts as normal.
+    private static func startedNormally(_ pid: pid_t) -> Bool {
+        var mib: [Int32] = [CTL_KERN, KERN_PROCARGS2, pid]
+        var size = 0
+        guard sysctl(&mib, 3, nil, &size, nil, 0) == 0, size >= 4 else { return true }
+        var buf = [UInt8](repeating: 0, count: size)
+        guard sysctl(&mib, 3, &buf, &size, nil, 0) == 0, size >= 4 else { return true }
+        return buf.withUnsafeBytes { $0.load(as: Int32.self) } <= 1
     }
 
     /// Press the app's menu item with one of these exact titles (e.g. "New
@@ -359,34 +397,37 @@ enum AXWindow {
     /// no such item exists.
     @discardableResult
     static func pressMenuItem(pid: pid_t, titled titles: [String]) -> Bool {
+        guard let item = menuItem(pid: pid, titles: Set(titles)) else { return false }
+        return AXUIElementPerformAction(item, kAXPressAction as CFString) == .success
+    }
+
+    /// The app's menu item with one of these exact titles. An item that opens
+    /// a submenu (Terminal's "New Window" lists profiles) is not the action
+    /// itself, so its submenu's first enabled item stands in for it.
+    private static func menuItem(pid: pid_t, titles: Set<String>) -> AXUIElement? {
         let app = AXUIElementCreateApplication(pid)
         var barRef: CFTypeRef?
         guard AXUIElementCopyAttributeValue(app, kAXMenuBarAttribute as CFString, &barRef) == .success,
-              let bar = barRef, CFGetTypeID(bar) == AXUIElementGetTypeID() else { return false }
-        return pressInMenu(bar as! AXUIElement, titles: Set(titles), depth: 0)
+              let bar = barRef, CFGetTypeID(bar) == AXUIElementGetTypeID() else { return nil }
+        return findInMenu(bar as! AXUIElement, titles: titles, depth: 0)
     }
 
-    private static func pressInMenu(_ element: AXUIElement, titles: Set<String>, depth: Int) -> Bool {
-        guard depth < 6 else { return false }
+    private static func findInMenu(_ element: AXUIElement, titles: Set<String>, depth: Int) -> AXUIElement? {
+        guard depth < 6 else { return nil }
         var childrenRef: CFTypeRef?
         guard AXUIElementCopyAttributeValue(element, kAXChildrenAttribute as CFString, &childrenRef) == .success,
-              let children = childrenRef as? [AXUIElement] else { return false }
+              let children = childrenRef as? [AXUIElement] else { return nil }
         for child in children {
             var titleRef: CFTypeRef?
             AXUIElementCopyAttributeValue(child, kAXTitleAttribute as CFString, &titleRef)
             if let title = titleRef as? String, titles.contains(title) {
-                // An item that opens a submenu (Terminal's "New Window" lists
-                // profiles) is not the action itself: pressing it only opens
-                // the menu. Press the submenu's first enabled item instead.
-                let target = submenuItems(of: child).map { items in items.first(where: isEnabled) } ?? child
-                if let target, AXUIElementPerformAction(target, kAXPressAction as CFString) == .success {
-                    return true
-                }
+                guard let items = submenuItems(of: child) else { return child }
+                if let first = items.first(where: isEnabled) { return first }
                 continue
             }
-            if pressInMenu(child, titles: titles, depth: depth + 1) { return true }
+            if let found = findInMenu(child, titles: titles, depth: depth + 1) { return found }
         }
-        return false
+        return nil
     }
 
     /// The items of a menu item's submenu, or nil if it has none.
